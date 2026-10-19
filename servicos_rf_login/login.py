@@ -970,7 +970,55 @@ def _try_solve_captcha(page, etapa: str, max_attempts: int = 3) -> bool:
     return False
 
 
-def _abortar(p, context):
+def _segurar_para_print(page) -> None:
+    """Segura a janela para alguem ver e fotografar a tela.
+
+    Nao estoura nunca: isto e conveniencia de diagnostico, e falhar
+    aqui nao pode mudar o desfecho de um login que ja falhou.
+    """
+    try:
+        segundos = float(os.getenv(VAR_PAUSA, "0") or 0)
+    except (TypeError, ValueError):
+        return
+    if segundos <= 0 or page is None:
+        return
+    segundos = min(segundos, TETO_PAUSA_S)
+    print(f"  -> segurando a janela por {segundos:.0f}s para print. "
+          f"Defina {VAR_PAUSA}=0 para desligar.")
+    try:
+        # `wait_for_timeout` e nao `time.sleep`: mantem o loop do
+        # Playwright vivo, entao a pagina segue desenhada em vez de
+        # congelar.
+        page.wait_for_timeout(segundos * 1000)
+    except Exception:
+        try:
+            time.sleep(segundos)
+        except Exception:
+            pass
+
+
+# Quanto segurar a janela aberta antes de fechar, em segundos.
+#
+# Pedido do Jean em 19/10/2026: quando o gov.br recusa por limite de
+# dispositivos, a tarja com a mensagem aparece na tela e o navegador
+# fechava instantaneamente — ninguem conseguia ver nem fotografar o que
+# o portal tinha dito.
+#
+# ZERO por padrao, entao nada muda para quem nao pedir. O contencioso
+# roda em outro processo e so le isto se alguem definir a variavel la.
+#
+# Vale so no caminho da RECUSA por limite: ali o login JA falhou e nao
+# ha sessao estabelecida, entao segurar a janela nao prende dispositivo
+# na conta gov.br. Em caminho de sucesso seria diferente, e por isso a
+# pausa nao e ligada por padrao em `_abortar`.
+VAR_PAUSA = "GOVBR_PAUSA_LIMITE_S"
+
+# Teto. Pausa longa demais vira run pendurada, e run pendurada e
+# justamente o que produz dispositivo preso.
+TETO_PAUSA_S = 60.0
+
+
+def _abortar(p, context, pausar=False, page=None):
     """Fecha o navegador e ENCERRA o Playwright antes de desistir do login.
 
     Sem isso, o loop de eventos do Playwright continua rodando nesta thread e a
@@ -980,12 +1028,28 @@ def _abortar(p, context):
     deixar janelas do Chrome órfãs a cada tentativa.
 
     Sempre retorna None, para uso direto em `return _abortar(p, context)`.
+
+    -------------------------------------------------------------------
+    A PAUSA MORA AQUI DENTRO, e isso e de proposito
+
+    A primeira versao pausava ANTES de chamar esta funcao. A sessao do
+    Save Process apontou o buraco: se o processo morrer no meio da
+    pausa, o fechamento nao acontece e sobra janela orfa — que e
+    exatamente a causa que esse time passou o dia 30/09 caçando.
+
+    Dentro de `_abortar`, com `finally`, pausar e fechar viram a mesma
+    operacao: nao ha caminho que pause sem fechar depois. Contra
+    `taskkill /F` nenhum `finally` ajuda, e por isso o teto e curto.
     """
     try:
-        if context is not None:
-            context.close()
-    except Exception:
-        pass
+        if pausar:
+            _segurar_para_print(page)
+    finally:
+        try:
+            if context is not None:
+                context.close()
+        except Exception:
+            pass
     try:
         if p is not None:
             p.stop()
@@ -2692,7 +2756,7 @@ def main(
         if _limite_de_dispositivos(page):
             print("  -> gov.br: limite de dispositivos conectados. Encerrando "
                   "sem tentar autenticar.")
-            _abortar(p, context)
+            _abortar(p, context, pausar=True, page=page)
             raise LimiteDeDispositivosGovBr(
                 "gov.br recusou: número máximo de dispositivos conectados "
                 "simultaneamente com esta conta. Desconecte um dispositivo em "
@@ -2982,7 +3046,7 @@ def main(
                 if _seg % 3 == 0 and _limite_de_dispositivos(page):
                     print("  -> gov.br: limite de dispositivos conectados no "
                           "retorno do certificado. Encerrando.")
-                    _abortar(p, context)
+                    _abortar(p, context, pausar=True, page=page)
                     raise LimiteDeDispositivosGovBr(
                         "gov.br recusou: número máximo de dispositivos "
                         "conectados simultaneamente com esta conta. Desconecte "
@@ -3040,7 +3104,7 @@ def main(
                     print("  -> gov.br: limite de dispositivos conectados "
                           "(visto após o recarregamento). Encerrando o "
                           "navegador.")
-                    _abortar(p, context)
+                    _abortar(p, context, pausar=True, page=page)
                     raise LimiteDeDispositivosGovBr(
                         "gov.br recusou: número máximo de dispositivos "
                         "conectados simultaneamente com esta conta. Desconecte "
