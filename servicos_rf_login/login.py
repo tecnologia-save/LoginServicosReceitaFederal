@@ -2699,8 +2699,25 @@ def main(
             page.goto(SERVICOS_RF_URL, wait_until="domcontentloaded", timeout=30_000)
             print("  -> página inicial carregada.")
         except Exception as e:
-            print(f"  -> erro no goto: {type(e).__name__}")
-            registrar_erro(f"Login: erro ao abrir a página de login. {type(e).__name__}")
+            # O TIPO NÃO DIZ NADA, E A MENSAGEM DIZ TUDO — 12/11/2026.
+            #
+            # Este bloco imprimia só `type(e).__name__`, e o Playwright
+            # chama QUALQUER falha de navegação de `Error`. Medido no
+            # projeto de emissão de guias em 12/11/2026: seis runs
+            # perdidas (RUN-e2c4c547, RUN-79e69994, RUN-b60e7d18,
+            # RUN-7c1a4e79, RUN-c1fe5d91) tendo como única pista a
+            # palavra "Error", enquanto `curl` respondia 200 em 0,2s da
+            # mesma máquina. O motivo real mora no `net::ERR_...` da
+            # mensagem, e ele estava sendo jogado fora.
+            #
+            # Só a primeira linha: o `Call log` do Playwright vem junto
+            # e não cabe no resumo de um passo.
+            _msg = str(e).strip()
+            motivo = _msg.splitlines()[0][:300] if _msg else type(e).__name__
+            print(f"  -> erro no goto: {type(e).__name__}: {motivo}")
+            registrar_erro(
+                f"Login: erro ao abrir a página de login. "
+                f"{type(e).__name__}: {motivo}")
             return _abortar(p, context)
 
         # Fecha popups que aparecem ao abrir o portal (cookies + tour de boas-vindas)
