@@ -28,6 +28,7 @@ import json
 import os
 import random as _random
 import re
+import re as _re
 import threading
 import time
 from pathlib import Path
@@ -1254,6 +1255,42 @@ def pagina_de_erro_http(page, inspecionar_corpo: bool = False) -> str:
         if codigo in corpo or any(m in corpo for m in marcas):
             return codigo
     return ""
+
+
+# A tela de excecao do ASP.NET, servida pela PROPRIA Receita.
+#
+# «Development Mode» aparece porque a aplicacao deles esta servindo
+# pagina de framework em producao. Nao e algo que a gente controle; o
+# que a gente controla e NOMEAR o que aconteceu, em vez de reportar
+# «botao nao encontrado» e mandar quem le investigar seletor.
+_MARCAS_ERRO_APP_RF = (
+    "an error occurred while processing your request",
+    "ocorreu um erro ao processar sua solicita",
+)
+
+_RE_REQUEST_ID = _re.compile(
+    r"request\s*id[:\s]+([0-9a-f][0-9a-f\-]{8,80})", _re.I)
+
+
+def erro_da_aplicacao_rf(page) -> str:
+    """O Request ID quando a aplicacao da Receita estourou. Ou "".
+
+    Devolve o identificador do erro DELES -- o numero que abre chamado --
+    e nada mais. O corpo nao sai, e a URL muito menos: nesta etapa ela
+    carrega o `code` do OAuth, que e credencial de uso unico.
+
+    Quando a tela e de erro mas o id nao aparece, devolve "sem-id": a
+    ausencia do numero nao pode virar «nao houve erro».
+    """
+    try:
+        corpo = (page.inner_text("body", timeout=2_000) or "").strip()
+    except Exception:  # noqa: BLE001
+        return ""
+    baixo = corpo.lower()
+    if not any(m in baixo for m in _MARCAS_ERRO_APP_RF):
+        return ""
+    achado = _RE_REQUEST_ID.search(corpo)
+    return achado.group(1) if achado else "sem-id"
 
 
 def sessao_derrubada_pelo_portal(page) -> str:
@@ -3010,6 +3047,27 @@ def main(
                     print(f"  -> Página de erro do SSO (HTTP {erro_sso}) — "
                           "não adianta esperar.")
                     break
+
+                # A APLICAÇÃO DA RECEITA ESTOUROU — 12/11/2026.
+                #
+                # O gov.br autenticou e devolveu o código; quem quebrou
+                # foi o callback deles. Sem esta checagem o laço gasta os
+                # 60s e depois reporta «botão não encontrado», mandando
+                # quem lê investigar seletor — o lugar errado.
+                #
+                # Mesma cadência de 3s do `erro_sso`: ler o corpo custa
+                # uma ida ao navegador.
+                if _seg % 3 == 0:
+                    _req_id = erro_da_aplicacao_rf(page)
+                    if _req_id:
+                        print(f"  -> A aplicação da Receita devolveu ERRO "
+                              f"no retorno do gov.br (Request ID "
+                              f"{_req_id}). Não é a nossa sessão: é o "
+                              f"servidor deles. Esperar não resolve.")
+                        registrar_erro(
+                            f"Login: a Receita estourou no callback do "
+                            f"gov.br. Request ID {_req_id}")
+                        break
 
                 # `chromewebdata` é a página de erro DO CHROME, não do SSO.
                 #
