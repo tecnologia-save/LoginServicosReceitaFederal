@@ -2638,15 +2638,39 @@ def main(
     # qualquer processo local podia se conectar e dirigir um navegador
     # autenticado no e-CAC, com certificado carregado.
     #
-    # `--disable-blink-features=AutomationControlled` entrou junto. Sem ele
-    # `navigator.webdriver` responde `true`, e a pagina descobre que e automacao
-    # em uma linha de JavaScript. Isso importa direto no problema de hoje: o
-    # hCaptcha escala dificuldade quando desconfia do cliente, e em 09/09/2026
-    # uma sessao levou 17 desafios seguidos. Estavamos otimizando o RESOLVEDOR
-    # enquanto o portal ja tinha classificado a sessao.
+    # `--disable-blink-features=AutomationControlled` SAIU EM 09/12/2026.
+    #
+    # Ela entrou em 10/09 pelo motivo certo — sem ela `navigator.webdriver`
+    # responde `true` e a pagina descobre a automacao em uma linha de
+    # JavaScript. So que quem ja resolve isso e o PATCHRIGHT, que e o driver
+    # que esta linha de cima importa, e ele resolve por DENTRO: remove o sinal
+    # do proprio binario, sem flag.
+    #
+    # A documentacao do patchright pede para NAO passar esta flag. Passa-la
+    # por fora desfaz o trabalho dele de duas formas:
+    #
+    #   1. muda o comportamento do Chrome de um jeito que Chrome de gente nao
+    #      tem, e isso e fingerprint;
+    #   2. faz o Chrome mostrar a tarja «voce esta usando sinalizadores de
+    #      linha de comando nao suportados», que aparece em TODA captura de
+    #      tela das sessoes bloqueadas.
+    #
+    # A COMPARACAO QUE DECIDIU, medida em 09/12 entre duas automacoes que
+    # rodam na MESMA maquina, com a MESMA conta gov.br e por esta MESMA
+    # biblioteca:
+    #
+    #     contencioso   0.1.14   sem a flag, com --remote-debugging-port   NAO bloqueado
+    #     Save Guias    0.1.116  com a flag, sem a porta                   28% de bloqueio
+    #
+    # O contencioso ainda abre a porta de depuracao 9222, que esta versao
+    # removeu por ser sinal de automacao — e e ele que passa. As mudancas de
+    # disfarce sao a unica diferenca entre os dois, e estao do lado que e
+    # barrado.
+    #
+    # Duas camadas de disfarce brigando e pior que uma so. Fica o patchright,
+    # que e a que foi feita para isto.
     chrome_args = [
         "--start-maximized",
-        "--disable-blink-features=AutomationControlled",
     ]
     if usar_windows_store:
         chrome_args.append(_build_auto_select_cert_flag(cert_subject_cn))
@@ -2659,11 +2683,10 @@ def main(
         ignore_https_errors=True,
         accept_downloads=True,
         args=chrome_args,
-        # O Playwright adiciona `--enable-automation` por conta propria, e e ele
-        # que produz a barra "o Chrome esta sendo controlado por um software de
-        # teste" e alimenta os mesmos sinais que o `AutomationControlled`
-        # desliga. Tirar a flag sem tirar o default seria meio caminho.
-        ignore_default_args=["--enable-automation"],
+        # `ignore_default_args=["--enable-automation"]` SAIU JUNTO, pelo mesmo
+        # motivo: era a outra metade do disfarce manual. Remover um default do
+        # driver tambem e um desvio do Chrome comum, e o patchright ja decide
+        # sozinho o que mandar. A automacao que nao e bloqueada nao mexe nisto.
         # Sem isto o patchright acrescenta `--no-sandbox` sozinho:
         #
         #     if (options2.chromiumSandbox !== true)
