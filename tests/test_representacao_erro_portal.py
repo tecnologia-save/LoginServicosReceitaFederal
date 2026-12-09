@@ -1070,7 +1070,7 @@ def test_perfil_de_outro_SEM_recusa_continua_sendo_falha():
     Sem recusa na tela, perfil de outro é observação explícita de
     representação errada — e repetir às cegas não a transforma na certa.
     """
-    fonte = inspect.getsource(login._representar_cnpj_procurador)
+    fonte = inspect.getsource(login._representar_uma_rodada)
     i = fonte.index("if desfecho == DESFECHO_PERFIL_OUTRO:")
     j = fonte.index("if desfecho == DESFECHO_CAPTCHA:", i)
     trecho = fonte[i:j]

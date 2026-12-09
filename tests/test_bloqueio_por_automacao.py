@@ -33,13 +33,23 @@ def test_o_bloqueio_tem_desfecho_PROPRIO():
 
 
 def test_bloqueio_nao_gasta_tentativa_nem_intervalo():
-    """Não há o que retentar, e retentar piora.
+    """Dentro de UMA rodada, o bloqueio não consome recusa nem o intervalo.
 
-    Cada nova ida reforça o sinal que causou o bloqueio, e custa um login e um
-    captcha por empresa para ouvir a mesma frase. Por isso levanta na hora, em
-    vez de consumir recusa e esperar os 31s.
+    A justificativa original dizia «não há o que retentar, e retentar
+    piora: cada nova ida reforça o sinal que causou o bloqueio». A
+    primeira metade estava errada e a medição de 09/12/2026 desfez: o
+    `perfil.py` do contencioso bate no mesmo bloqueio, espera 15/30/60/120 s
+    e sobrevive, e das 17 runs bloqueadas do Save Guias naquele dia TODAS
+    morreram com zero empresas processadas.
+
+    A segunda metade continua de pé, e é o que este teste guarda: reclicar
+    DENTRO da janela em que o portal acabou de recusar, sem esperar, é o
+    padrão que ele está observando. O bloqueio não é um desfecho da
+    tentativa — é a tentativa inteira não valendo. Por isso ele sobe desta
+    rodada na hora, e a espera mora na camada de fora, em
+    `_representar_cnpj_procurador`, onde `esperas_bloqueio_ms` a governa.
     """
-    fonte = inspect.getsource(login._representar_cnpj_procurador)
+    fonte = inspect.getsource(login._representar_uma_rodada)
     i = fonte.index("DESFECHO_BLOQUEIO_AUTOMACAO")
     j = fonte.index("if desfecho == DESFECHO_ERRO_PORTAL")
     assert i < j, "o bloqueio tem de ser decidido antes da contagem de recusas"

@@ -27,16 +27,32 @@ def test_sem_porta_de_depuracao_aberta():
     assert "remote-debugging-port" not in _fonte_do_lancamento()
 
 
-def test_desliga_o_sinalizador_de_automacao():
-    """Sem isto `navigator.webdriver` responde `true`.
+def test_nao_repassa_o_disfarce_que_o_patchright_ja_faz():
+    """O disfarce continua ativo — só não é NOSSO. Invertido em 1825527.
 
-    A página descobre que é automação em uma linha de JavaScript. Importa
-    direto no problema de 09-10/09/2026: o hCaptcha escala dificuldade quando
-    desconfia, uma sessão levou 17 desafios seguidos, e depois a conta foi
-    bloqueada por atividade automatizada. Otimizar o RESOLVEDOR não ataca isso.
+    A versão anterior deste teste exigia as duas linhas no nosso código,
+    e a razão escrita era boa: sem elas `navigator.webdriver` responde
+    `true`, e o hCaptcha escala dificuldade quando desconfia — uma sessão
+    levou 17 desafios seguidos em 09-10/09/2026.
+
+    O que estava errado era a premissa de que QUEM faz isso somos nós.
+    Não somos: o patchright é um fork do Playwright feito justamente para
+    isso, e injeta os dois por conta própria. Conferido no driver dele,
+    `driver/package/lib/coreBundle.js`:
+
+        browser.launchOptions.args.push(
+            `--disable-blink-features=AutomationControlled`);
+        ignoreDefaultArgs: ["--enable-automation"],
+
+    Repassar à mão era redundância, e redundância num `launch_kwargs` é
+    pior que inútil: ela faz parecer que mexer ali muda alguma coisa.
+
+    E é honesto registrar o tamanho do efeito: a remoção foi medida no
+    Save Guias e NÃO mudou a taxa de bloqueio — 28% antes, 29% depois.
+    Ou seja, isto nunca foi a causa do bloqueio, e o banner de automação
+    que o Chrome mostra nunca foi prova de nada.
     """
     fonte = _fonte_do_lancamento()
-    assert "--disable-blink-features=AutomationControlled" in fonte
-    # Metade da correção não serve: o Playwright injeta `--enable-automation`
-    # por conta própria, e ele alimenta os mesmos sinais.
-    assert 'ignore_default_args=["--enable-automation"]' in fonte
+    assert "--disable-blink-features=AutomationControlled" not in fonte, (
+        "o patchright ja injeta; repassar sugere que a linha e o que protege")
+    assert 'ignore_default_args=["--enable-automation"]' not in fonte

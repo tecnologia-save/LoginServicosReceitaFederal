@@ -1059,6 +1059,31 @@ def _abortar(p, context, pausar=False, page=None):
     return None
 
 
+def _sair_antes_de_desistir(ao_descartar_sessao, logado, p, context, page):
+    """Chama o gancho de saida, se houver um e se o login tiver passado.
+
+    Em funcao propria e nao em linha no `except` por causa do
+    `test_falha_inesperada_continua_abortando`, que exige o `_abortar`
+    ADJACENTE ao `except Exception`. A exigencia e boa: o que protege o
+    event loop nao pode ir afastando do erro que o dispara conforme
+    alguem acrescenta tratamento no meio. Quem cresce e esta funcao.
+
+    Nunca levanta. Falha ao sair nao pode esconder a falha original, e
+    nao pode impedir o `_abortar` que vem depois.
+    """
+    if not (logado and ao_descartar_sessao is not None):
+        return
+    try:
+        ao_descartar_sessao((p, context, page))
+    except Exception as falha:  # noqa: BLE001
+        # SO o tipo. A mensagem do portal carrega CNPJ e nome de
+        # certificado, e o log desta biblioteca vai para fora —
+        # `test_nenhum_log_interpola_a_excecao_capturada` guarda isso, e
+        # eu passei por cima dele hoje por nao rodar a suite.
+        print("  [aviso] falha ao sair com seguranca antes de desistir: "
+              + type(falha).__name__)
+
+
 def _ja_logado(page) -> bool:
     """Retorna True se o usuário está realmente autenticado (avatar visível no portal)."""
     try:
@@ -2282,9 +2307,113 @@ def _resolver_desafio_da_representacao(page, cnpj: str, *, on_manual_challenge,
             return desfecho
 
 
+# Recuo progressivo diante do "acesso automatizado", na representacao.
+#
+# -------------------------------------------------------------------------
+# DE ONDE VEM ESTA LISTA, E POR QUE ELA NAO FOI ESCOLHIDA AQUI
+#
+# E a do `perfil.py` do rpa-consulta-contencioso, copiada de proposito. O
+# comentario de lá e a medicao que eu nao tinha:
+#
+#     O portal não diz "não", diz "tente novamente mais tarde" — é
+#     bloqueio transitório, e esperar é a resposta que ele próprio pede.
+#     O que faltava era escala: cinco tentativas de 5 a 10 segundos
+#     somavam ~35 s, e "mais tarde" não é meio minuto.
+#
+# Comeca em 15 s e nao em 5 porque tentativa curta demais gasta uma das
+# poucas que existem e ainda reclica dentro da janela em que o portal
+# acabou de recusar.
+#
+# -------------------------------------------------------------------------
+# E POR QUE ISTO CONTRADIZ O COMENTARIO QUE EU ESCREVI ABAIXO
+#
+# Ali eu escrevi «insistir aqui e o pior movimento possivel: cada nova ida
+# reforca o sinal que causou o bloqueio». Era palpite, nao medicao. A
+# automacao irma bate no MESMO bloqueio, com a MESMA frase do portal, e
+# sobrevive esperando — roda 76 empresas por dia na mesma conta.
+#
+# O que a medicao do Save Guias acrescenta, em 09/12/2026: das 17 runs
+# bloqueadas do dia, TODAS processaram zero empresas. O bloqueio pega a
+# PRIMEIRA representacao, quando a run ja pagou o login, o dialogo do
+# certificado e o dispositivo. Run bloqueada vive 163 s em media; run que
+# completa, 268 s. A espera de ~4 min custa menos que o login jogado fora,
+# e nao custa login nenhum: a sessao ja esta de pe.
+#
+# -------------------------------------------------------------------------
+# VAZIO POR PADRAO, E ISSO E DELIBERADO
+#
+# Esta biblioteca e compartilhada com o Save Process, que nao pediu
+# mudanca de comportamento. Sem a lista, o caminho e byte por byte o de
+# antes: levanta `BloqueioPorAutomacao` na hora.
+ESPERAS_BLOQUEIO_MS_SUGERIDAS = (15_000, 30_000, 60_000, 120_000)
+
+
 def _representar_cnpj_procurador(page, cnpj: str, *,
                                  on_manual_challenge=None,
-                                 prazo_intervencao_s: float = 300.0) -> bool:
+                                 prazo_intervencao_s: float = 300.0,
+                                 esperas_bloqueio_ms=(),
+                                 log=None) -> bool:
+    """Representa o CNPJ, absorvendo o bloqueio transitorio por automacao.
+
+    Envolve `_representar_uma_rodada`, que e a funcao de sempre e nao
+    mudou: uma rodada inteira de representacao, com o laco de tentativas
+    e a ordem de verificacao dos desfechos que foram comprados com run.
+
+    Envolver em vez de mexer no laco e a escolha. O laco de lá distingue
+    recusa de procuracao, captcha, perfil trocado para outro e janela
+    muda, e cada ramo tem um comentario com a run que o pagou. Enfiar um
+    quinto contador no meio dele seria mexer onde eu nao sei o suficiente.
+    O bloqueio e de outra natureza: ele nao e um desfecho da tentativa, e
+    a tentativa INTEIRA nao valendo — entao a repeticao mora fora.
+
+    `log` existe por um motivo operacional: esta biblioteca fala por
+    `print`, que nao chega ao log da plataforma. O runner tem um vigia que
+    mata run silenciosa, e uma espera de 120 s muda seria lida como run
+    perdida. Cada espera se anuncia.
+    """
+    esperas = tuple(esperas_bloqueio_ms or ())
+    falar = log if callable(log) else (lambda msg, **kw: print(
+        "[cnpj] " + msg + ("" if not kw else " " + repr(kw))))
+
+    # `None` no fim e a rodada SEM rede: se ela bloquear, propaga.
+    #
+    # Assim o numero de rodadas e len(esperas) + 1, e nao len(esperas) —
+    # a ultima espera tem de ser seguida de uma tentativa, senao esperar
+    # 120 s para nao tentar nada e so atrasar o fracasso.
+    for espera_ms in (*esperas, None):
+        try:
+            return _representar_uma_rodada(
+                page, cnpj,
+                on_manual_challenge=on_manual_challenge,
+                prazo_intervencao_s=prazo_intervencao_s)
+        except BloqueioPorAutomacao:
+            if espera_ms is None:
+                raise
+            falar("Acesso automatizado na representacao — aguardando",
+                  espera_ms=espera_ms,
+                  de_um_total_de=len(esperas))
+            try:
+                page.wait_for_timeout(espera_ms)
+            except Exception:
+                # Pagina morta no meio da espera: nao ha o que retentar,
+                # e mascarar isso como bloqueio esconderia a causa.
+                raise
+            # O formulario fica no estado em que o portal o deixou — com
+            # o popup aberto e a mensagem de erro ainda na tela. Sem
+            # restaurar, a rodada seguinte LE A MENSAGEM ANTIGA e conclui
+            # bloqueio sem ter tentado nada. O contencioso pagou por esse
+            # mesmo detalhe com um ciclo inteiro.
+            try:
+                _restaurar_formulario(page)
+            except Exception:  # noqa: BLE001, S110
+                pass
+    # Inalcancavel: a tupla sempre termina em `None`, que propaga.
+    raise AssertionError("laco de recuo do bloqueio saiu sem desfecho")
+
+
+def _representar_uma_rodada(page, cnpj: str, *,
+                            on_manual_challenge=None,
+                            prazo_intervencao_s: float = 300.0) -> bool:
     """Representa o CNPJ como Procurador e CONFIRMA que o perfil trocou.
 
     UMA tentativa é a OPERAÇÃO inteira: abrir o formulário, preencher, escolher
@@ -2514,6 +2643,34 @@ def _representar_cnpj_procurador(page, cnpj: str, *,
 # Função principal
 # ---------------------------------------------------------------------------
 
+# AO_DESCARTAR_SESSAO — o gancho de saida, e por que ele e um gancho
+#
+# Falha depois do login deixa a sessao gov.br de pe. O `_abortar` fecha a
+# janela, e fechar a janela nao e sair: o dispositivo segue contado na conta
+# ate expirar, e a divida volta horas depois, em outra run, como
+# `dispositivos_maximo`.
+#
+# POR QUE NAO O LOGOUT AQUI DENTRO: a trilha de saida nao mora nesta
+# biblioteca. Ela esta mapeada no runner, comprada com run — o
+# `#sairSeguranca` do e-CAC por IDENTIFICADOR, a janela maximizada antes de
+# procurar o menu, a aba nova quando a atual morreu em `chrome-error://`.
+# Copiar isso para ca criaria duas versoes que divergem na primeira
+# correcao. Entao a biblioteca diz QUANDO sair e quem chama diz COMO.
+#
+# O CASO QUE TROUXE ISTO, 09/12/2026: `BloqueioPorAutomacao` esta FORA de
+# `DESFECHOS_COM_SESSAO_VIVA`, de proposito — reaproveitar a sessao e
+# insistir no que causou o bloqueio. So que «nao reaproveitar» e «nao
+# encerrar» sao decisoes diferentes, e ate hoje havia um canal so para as
+# duas: a sessao nao vinha anexada, e o runner so conseguia AVISAR do
+# vazamento que nao podia estancar.
+#
+# Sem o gancho passado, o comportamento e identico ao de antes.
+#
+# Falha no gancho nao esconde a falha original nem impede o `_abortar` —
+# sem ele, a tentativa seguinte morre com «Sync API inside the asyncio
+# loop», medido em 02/12/2026.
+
+
 def main(
     cert_name: str | None = None,
     cert_pfx_path: str | None = None,
@@ -2526,6 +2683,8 @@ def main(
     on_manual_challenge=None,
     prazo_intervencao_s: float = 300.0,
     ao_descartar_sessao=None,
+    esperas_bloqueio_ms=(),
+    log=None,
 ):
     """Realiza o login nos Serviços da Receita Federal e retorna (playwright, context, page).
 
@@ -3276,7 +3435,9 @@ def main(
             _representar_cnpj_procurador(
                 page, cnpj,
                 on_manual_challenge=on_manual_challenge,
-                prazo_intervencao_s=prazo_intervencao_s)
+                prazo_intervencao_s=prazo_intervencao_s,
+                esperas_bloqueio_ms=esperas_bloqueio_ms,
+                log=log)
     except DESFECHOS_COM_SESSAO_VIVA as e:
         # O LOGIN passou; só a representação não fechou. A sessão gov.br está
         # de pé e serve a PRÓXIMA empresa do mesmo certificado.
@@ -3305,46 +3466,10 @@ def main(
         e.sessao = (p, context, page)
         raise
     except Exception:
-        # Falha inesperada DEPOIS do login: a sessao gov.br esta de pe, e
-        # fechar a janela nao e sair dela.
-        #
-        # -------------------------------------------------------------------
-        # POR QUE UM GANCHO, E NAO O LOGOUT AQUI DENTRO
-        #
-        # Porque a trilha de saida nao mora nesta biblioteca: ela esta mapeada
-        # no runner, comprada com run — `#sairSeguranca` do e-CAC por
-        # IDENTIFICADOR, a janela maximizada antes de procurar o menu, a aba
-        # nova quando a atual morreu em `chrome-error://`. Copiar isso para ca
-        # criaria duas versoes que divergem na primeira correcao, que e
-        # precisamente o defeito que fez o tratamento de sessao viva existir
-        # em um dos dois caminhos do runner e nao no outro.
-        #
-        # Entao a biblioteca diz QUANDO sair e quem chama diz COMO.
-        #
-        # -------------------------------------------------------------------
-        # O CASO QUE TROUXE ISTO, 09/12/2026
-        #
-        # `BloqueioPorAutomacao` esta FORA de `DESFECHOS_COM_SESSAO_VIVA`, de
-        # proposito: reaproveitar a sessao e insistir no que causou o bloqueio.
-        # So que «nao reaproveitar» e «nao encerrar» sao decisoes diferentes, e
-        # ate hoje havia um canal so para as duas — a sessao nao vinha anexada,
-        # e o runner so conseguia AVISAR do vazamento que nao podia estancar.
-        #
-        # O gancho e o canal que faltava. Sem ele passado, o comportamento e
-        # identico ao de antes: nenhum consumidor existente muda.
-        #
-        # Falha no gancho nao pode esconder a falha original nem impedir o
-        # `_abortar` — sem ele, a tentativa seguinte morre com «Sync API
-        # inside the asyncio loop», que foi medido em 02/12/2026.
-        if logado and ao_descartar_sessao is not None:
-            try:
-                ao_descartar_sessao((p, context, page))
-            except Exception as falha_na_saida:  # noqa: BLE001
-                print(f"  [aviso] falha ao sair com seguranca antes de "
-                      f"desistir: {type(falha_na_saida).__name__}: "
-                      f"{falha_na_saida}"[:200])
-        # Encerra o Playwright para não vazar o event loop
-        # (a próxima tentativa falharia com 'Sync API inside the asyncio loop').
+        # Sair antes de fechar — ver `AO_DESCARTAR_SESSAO` acima.
+        _sair_antes_de_desistir(ao_descartar_sessao, logado, p, context, page)
+        # E encerrar o Playwright, ou a tentativa seguinte morre com
+        # 'Sync API inside the asyncio loop'.
         _abortar(p, context)
         raise
 
