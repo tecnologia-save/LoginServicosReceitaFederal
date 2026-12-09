@@ -2525,6 +2525,7 @@ def main(
     policy_ok: bool | None = None,
     on_manual_challenge=None,
     prazo_intervencao_s: float = 300.0,
+    ao_descartar_sessao=None,
 ):
     """Realiza o login nos Serviços da Receita Federal e retorna (playwright, context, page).
 
@@ -2748,6 +2749,15 @@ def main(
     except Exception:
         _abortar(p, None)
         raise
+
+    # O login ja passou? E a pergunta que separa «nao ha o que fechar» de
+    # «ha uma sessao gov.br de pe que vai vazar se eu so fechar a janela».
+    #
+    # Ate 09/12/2026 o `except Exception` abaixo chamava `_abortar` nos dois
+    # casos. No segundo isso e fechar a janela e ir embora: o dispositivo fica
+    # contado na conta ate expirar por inatividade, e a divida volta horas
+    # depois, em OUTRA run, como `dispositivos_maximo`.
+    logado = False
 
     try:
         # --- Verificar sessão já ativa ---
@@ -3237,6 +3247,7 @@ def main(
             break
 
         print("Login nos Serviços RF concluído.")
+        logado = True
 
         # A confirmação da janela de certificado pode ter tirado o Chrome de
         # maximizado — ver `garantir_janela_maximizada`.
@@ -3294,7 +3305,45 @@ def main(
         e.sessao = (p, context, page)
         raise
     except Exception:
-        # Falha inesperada: encerra o Playwright para não vazar o event loop
+        # Falha inesperada DEPOIS do login: a sessao gov.br esta de pe, e
+        # fechar a janela nao e sair dela.
+        #
+        # -------------------------------------------------------------------
+        # POR QUE UM GANCHO, E NAO O LOGOUT AQUI DENTRO
+        #
+        # Porque a trilha de saida nao mora nesta biblioteca: ela esta mapeada
+        # no runner, comprada com run — `#sairSeguranca` do e-CAC por
+        # IDENTIFICADOR, a janela maximizada antes de procurar o menu, a aba
+        # nova quando a atual morreu em `chrome-error://`. Copiar isso para ca
+        # criaria duas versoes que divergem na primeira correcao, que e
+        # precisamente o defeito que fez o tratamento de sessao viva existir
+        # em um dos dois caminhos do runner e nao no outro.
+        #
+        # Entao a biblioteca diz QUANDO sair e quem chama diz COMO.
+        #
+        # -------------------------------------------------------------------
+        # O CASO QUE TROUXE ISTO, 09/12/2026
+        #
+        # `BloqueioPorAutomacao` esta FORA de `DESFECHOS_COM_SESSAO_VIVA`, de
+        # proposito: reaproveitar a sessao e insistir no que causou o bloqueio.
+        # So que «nao reaproveitar» e «nao encerrar» sao decisoes diferentes, e
+        # ate hoje havia um canal so para as duas — a sessao nao vinha anexada,
+        # e o runner so conseguia AVISAR do vazamento que nao podia estancar.
+        #
+        # O gancho e o canal que faltava. Sem ele passado, o comportamento e
+        # identico ao de antes: nenhum consumidor existente muda.
+        #
+        # Falha no gancho nao pode esconder a falha original nem impedir o
+        # `_abortar` — sem ele, a tentativa seguinte morre com «Sync API
+        # inside the asyncio loop», que foi medido em 02/12/2026.
+        if logado and ao_descartar_sessao is not None:
+            try:
+                ao_descartar_sessao((p, context, page))
+            except Exception as falha_na_saida:  # noqa: BLE001
+                print(f"  [aviso] falha ao sair com seguranca antes de "
+                      f"desistir: {type(falha_na_saida).__name__}: "
+                      f"{falha_na_saida}"[:200])
+        # Encerra o Playwright para não vazar o event loop
         # (a próxima tentativa falharia com 'Sync API inside the asyncio loop').
         _abortar(p, context)
         raise
